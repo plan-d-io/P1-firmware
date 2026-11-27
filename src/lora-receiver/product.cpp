@@ -148,6 +148,8 @@ std::atomic<std::uint32_t> g_readings{0};
 std::atomic<std::uint32_t> g_network{0};
 std::atomic<std::uint32_t> g_key_fail{0};
 std::atomic<std::uint32_t> g_length{0};
+std::atomic<std::uint32_t> g_version{0};
+std::atomic<std::uint32_t> g_type{0};
 std::atomic<std::uint32_t> g_last_ms{0};
 std::atomic<std::uint8_t> g_last_kind{0};
 std::atomic<std::int16_t> g_rssi{0};
@@ -492,13 +494,32 @@ void on_packet(const std::uint8_t* buf, std::size_t len, float rssi, float snr)
 {
     const p1lora::Decoded decoded = p1lora::decode(g_key, buf, len);
     if (decoded.status != p1lora::Status::Ok) {
+        const char* reason = "other";
         if (decoded.status == p1lora::Status::WrongNetwork) {
             g_network.fetch_add(1);
+            reason = "network";
         } else if (decoded.status == p1lora::Status::KeyCheck) {
             g_key_fail.fetch_add(1);
+            reason = "key";
         } else if (decoded.status == p1lora::Status::WrongLength) {
             g_length.fetch_add(1);
+            reason = "length";
+        } else if (decoded.status == p1lora::Status::UnknownVersion) {
+            g_version.fetch_add(1);
+            reason = "version";
+        } else if (decoded.status == p1lora::Status::UnknownType) {
+            g_type.fetch_add(1);
+            reason = "type";
         }
+#ifdef P1_DESK_TEST
+        // RadioLib's length, then the bytes it delivered. Desk builds only.
+        Serial.printf("reject %s len=%u", reason, static_cast<unsigned>(len));
+        const std::size_t shown = len < 255u ? len : 255u;
+        for (std::size_t i = 0; i < shown; ++i) {
+            Serial.printf(" %02x", buf[i]);
+        }
+        Serial.println();
+#endif
         return;
     }
     if (decoded.kind != p1lora::Kind::Reading && decoded.kind != p1lora::Kind::Status &&
@@ -1070,7 +1091,8 @@ std::size_t diagnostics(p1app::Product::DiagPoint* out, std::size_t cap)
         json_num(age, sizeof(age), static_cast<int>((millis() - last) / 1000u));
     }
     json_num(frames, sizeof(frames), static_cast<int>(g_frames.load()));
-    const unsigned rej = g_network.load() + g_key_fail.load() + g_length.load();
+    const unsigned rej =
+        g_network.load() + g_key_fail.load() + g_length.load() + g_version.load() + g_type.load();
     json_num(rejects, sizeof(rejects), static_cast<int>(rej));
 
     out[0] = {"link_rssi", "Link RSSI", "dBm", "signal_strength", rssi};
@@ -1141,7 +1163,8 @@ std::size_t status_lines(p1app::Product::StatusLine* out, std::size_t cap)
                       step_txt, g_in_flight.load() != 0 ? " pending" : "", state_text(now));
     }
     const std::uint32_t last = g_last_ms.load();
-    const unsigned rej = g_network.load() + g_key_fail.load() + g_length.load();
+    const unsigned rej =
+        g_network.load() + g_key_fail.load() + g_length.load() + g_version.load() + g_type.load();
     if (last == 0) {
         std::snprintf(counts, sizeof(counts), "%u never rej %u", static_cast<unsigned>(g_frames.load()),
                       rej);
