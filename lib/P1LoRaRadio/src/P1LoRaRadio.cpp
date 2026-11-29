@@ -101,24 +101,40 @@ bool Radio::listen()
     return status_ == RADIOLIB_ERR_NONE;
 }
 
-Rx Radio::poll(uint8_t* buf, size_t cap, size_t& len, float& rssi, float& snr)
+Rx Radio::poll(uint8_t* buf, size_t cap, size_t& len, float& rssi, float& snr, RxFlags* flags)
 {
     len = 0;
+    if (flags != nullptr) {
+        flags->hop = 0;
+        flags->irq = 0;
+    }
     if (!began_ || buf == nullptr || cap == 0 || digitalRead(pins_.irq) == LOW) {
         return Rx::None;
+    }
+    // Both registers are valid after RxDone and readData clears the IRQ flags.
+    const uint8_t irq = module_.SPIreadRegister(kRegIrqFlags);
+    const uint8_t hop = module_.SPIreadRegister(kRegHopChannel);
+    if (flags != nullptr) {
+        flags->hop = hop;
+        flags->irq = irq;
     }
     const size_t packet = radio_.getPacketLength();
     status_ = radio_.readData(buf, cap);
     rssi = radio_.getRSSI(true);
     snr = radio_.getSNR();
     listen();
+    len = packet > cap ? cap : packet;
+    // A header that says the payload has no CRC means the chip skipped the
+    // check and will not raise PayloadCrcError. Drop it before decode.
+    if (!header_crc_on(hop)) {
+        return Rx::NoCrc;
+    }
     if (status_ == RADIOLIB_ERR_CRC_MISMATCH) {
         return Rx::Crc;
     }
     if (status_ != RADIOLIB_ERR_NONE) {
         return Rx::None;
     }
-    len = packet > cap ? cap : packet;
     return Rx::Packet;
 }
 

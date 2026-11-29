@@ -9,6 +9,27 @@
 
 namespace p1lora {
 
+// SX1276 explicit-header CRC. The transmitter sets RegModemConfig2 bit 2,
+// so the header it sends says the payload CRC is present. On receive,
+// RegHopChannel bit 6 is that bit copied out of the header, and
+// RegIrqFlags bit 5 is set only when the chip actually checked and failed.
+constexpr std::uint8_t kRegHopChannel = 0x1C;
+constexpr std::uint8_t kHopCrcOnPayload = 0x40;
+constexpr std::uint8_t kRegIrqFlags = 0x12;
+constexpr std::uint8_t kIrqPayloadCrcError = 0x20;
+constexpr std::uint8_t kRegModemConfig2 = 0x1E;
+constexpr std::uint8_t kModemConfig2RxPayloadCrcOn = 0x04;
+
+inline bool header_crc_on(std::uint8_t hop_channel)
+{
+    return (hop_channel & kHopCrcOnPayload) != 0;
+}
+
+inline bool payload_crc_error(std::uint8_t irq_flags)
+{
+    return (irq_flags & kIrqPayloadCrcError) != 0;
+}
+
 enum class ProfileId : std::uint8_t { A = 0, B = 1 };
 
 struct Step {

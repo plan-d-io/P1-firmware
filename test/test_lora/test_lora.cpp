@@ -1130,6 +1130,28 @@ void test_pair_key_text_and_masking()
     TEST_ASSERT_NULL(std::strstr(json, "000102030405060708090a0b0c0d0e0f"));
 }
 
+void test_header_crc_bit()
+{
+    // Datasheet: RegHopChannel 0x1C bit 6 is the CRC flag from the received
+    // header. RegIrqFlags 0x12 bit 5 is PayloadCrcError. The transmitter's
+    // setCRC(true) sets RegModemConfig2 0x1E bit 2. A clear header bit is
+    // not a frame we decode.
+    TEST_ASSERT_EQUAL_HEX8(0x1C, p1lora::kRegHopChannel);
+    TEST_ASSERT_EQUAL_HEX8(0x40, p1lora::kHopCrcOnPayload);
+    TEST_ASSERT_EQUAL_HEX8(0x12, p1lora::kRegIrqFlags);
+    TEST_ASSERT_EQUAL_HEX8(0x20, p1lora::kIrqPayloadCrcError);
+    TEST_ASSERT_EQUAL_HEX8(0x1E, p1lora::kRegModemConfig2);
+    TEST_ASSERT_EQUAL_HEX8(0x04, p1lora::kModemConfig2RxPayloadCrcOn);
+    TEST_ASSERT_FALSE(p1lora::header_crc_on(0x00));
+    TEST_ASSERT_FALSE(p1lora::header_crc_on(0x3F));
+    TEST_ASSERT_TRUE(p1lora::header_crc_on(0x40));
+    TEST_ASSERT_TRUE(p1lora::header_crc_on(0xC0));
+    TEST_ASSERT_FALSE(p1lora::payload_crc_error(0x00));
+    TEST_ASSERT_FALSE(p1lora::payload_crc_error(0xDF));
+    TEST_ASSERT_TRUE(p1lora::payload_crc_error(0x20));
+    TEST_ASSERT_TRUE(p1lora::payload_crc_error(0xA0));
+}
+
 void test_link_offer_snr();
 void test_link_first_boot();
 void test_link_snr_steps();
@@ -1162,6 +1184,7 @@ int main()
     RUN_TEST(test_single_phase_frame);
     RUN_TEST(test_control_frames);
     RUN_TEST(test_rejections);
+    RUN_TEST(test_header_crc_bit);
     RUN_TEST(test_converter);
     RUN_TEST(test_reading_round_trip);
     RUN_TEST(test_reused_data_drops_average_demand);

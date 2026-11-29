@@ -150,6 +150,7 @@ std::atomic<std::uint32_t> g_key_fail{0};
 std::atomic<std::uint32_t> g_length{0};
 std::atomic<std::uint32_t> g_version{0};
 std::atomic<std::uint32_t> g_type{0};
+std::atomic<std::uint32_t> g_nocrc{0};
 std::atomic<std::uint32_t> g_last_ms{0};
 std::atomic<std::uint8_t> g_last_kind{0};
 std::atomic<std::int16_t> g_rssi{0};
@@ -490,7 +491,59 @@ void push_heard(const Heard& item)
     xQueueSend(g_heard, &item, 0);
 }
 
-void on_packet(const std::uint8_t* buf, std::size_t len, float rssi, float snr)
+unsigned reject_total()
+{
+    return g_network.load() + g_key_fail.load() + g_length.load() + g_version.load() + g_type.load() +
+           g_nocrc.load();
+}
+
+#ifdef P1_DESK_TEST
+// One short syslog line per reject, at most six a minute, then a count of
+// the lines that were held back. The serial dump itself is not limited.
+void log_reject(const char* reason, const p1lora::RxFlags& flags, std::size_t len, const std::uint8_t* buf)
+{
+    const unsigned crc = p1lora::header_crc_on(flags.hop) ? 1u : 0u;
+    const unsigned irq = p1lora::payload_crc_error(flags.irq) ? 1u : 0u;
+    Serial.printf("reject %s crc=%u irq=%u len=%u", reason, crc, irq, static_cast<unsigned>(len));
+    const std::size_t shown = len < 255u ? len : 255u;
+    for (std::size_t i = 0; i < shown; ++i) {
+        Serial.printf(" %02x", buf[i]);
+    }
+    Serial.println();
+
+    static std::uint32_t window = 0;
+    static unsigned used = 0;
+    static unsigned skipped = 0;
+    const std::uint32_t now = millis();
+    if (window == 0 || static_cast<std::uint32_t>(now - window) >= 60000u) {
+        if (skipped > 0 && g_log != nullptr) {
+            char held[40];
+            std::snprintf(held, sizeof(held), "reject log skipped %u", skipped);
+            g_log(p1log::Level::Info, held);
+        }
+        window = now;
+        used = 0;
+        skipped = 0;
+    }
+    if (used >= 6) {
+        ++skipped;
+        return;
+    }
+    if (g_log != nullptr) {
+        char line[80];
+        int n = std::snprintf(line, sizeof(line), "reject %s crc=%u irq=%u len=%u", reason, crc, irq,
+                              static_cast<unsigned>(len));
+        const std::size_t n8 = len < 8u ? len : 8u;
+        for (std::size_t i = 0; i < n8 && n > 0 && static_cast<std::size_t>(n) < sizeof(line); ++i) {
+            n += std::snprintf(line + n, sizeof(line) - static_cast<std::size_t>(n), " %02x", buf[i]);
+        }
+        g_log(p1log::Level::Info, line);
+    }
+    ++used;
+}
+#endif
+
+void on_packet(const std::uint8_t* buf, std::size_t len, float rssi, float snr, const p1lora::RxFlags& flags)
 {
     const p1lora::Decoded decoded = p1lora::decode(g_key, buf, len);
     if (decoded.status != p1lora::Status::Ok) {
@@ -512,13 +565,9 @@ void on_packet(const std::uint8_t* buf, std::size_t len, float rssi, float snr)
             reason = "type";
         }
 #ifdef P1_DESK_TEST
-        // RadioLib's length, then the bytes it delivered. Desk builds only.
-        Serial.printf("reject %s len=%u", reason, static_cast<unsigned>(len));
-        const std::size_t shown = len < 255u ? len : 255u;
-        for (std::size_t i = 0; i < shown; ++i) {
-            Serial.printf(" %02x", buf[i]);
-        }
-        Serial.println();
+        log_reject(reason, flags, len, buf);
+#else
+        (void)flags;
 #endif
         return;
     }
@@ -612,7 +661,23 @@ void service_radio()
     std::size_t len = 0;
     float rssi = 0;
     float snr = 0;
-    const p1lora::Rx got = g_radio.poll(buf, sizeof buf, len, rssi, snr);
+    p1lora::RxFlags flags;
+    const p1lora::Rx got = g_radio.poll(buf, sizeof buf, len, rssi, snr, &flags);
+#ifdef P1_DESK_TEST
+    if (got != p1lora::Rx::None) {
+        Serial.printf("rx crc=%u irq=%u hop=%02x flags=%02x len=%u\n",
+                      p1lora::header_crc_on(flags.hop) ? 1u : 0u,
+                      p1lora::payload_crc_error(flags.irq) ? 1u : 0u, flags.hop, flags.irq,
+                      static_cast<unsigned>(len));
+    }
+#endif
+    if (got == p1lora::Rx::NoCrc) {
+        g_nocrc.fetch_add(1);
+#ifdef P1_DESK_TEST
+        log_reject("no crc", flags, len, buf);
+#endif
+        return;
+    }
     if (got != p1lora::Rx::Packet) {
         return;
     }
@@ -624,7 +689,7 @@ void service_radio()
         g_radio.listen();
         return;
     }
-    on_packet(buf, len, rssi, snr);
+    on_packet(buf, len, rssi, snr, flags);
 }
 
 void radio_task(void*)
@@ -1057,7 +1122,7 @@ const char* json_num(char* buf, std::size_t cap, int value)
 
 std::size_t diagnostics(p1app::Product::DiagPoint* out, std::size_t cap)
 {
-    if (out == nullptr || cap < 11) {
+    if (out == nullptr || cap < 12) {
         return 0;
     }
     static char rssi[16];
@@ -1067,6 +1132,7 @@ std::size_t diagnostics(p1app::Product::DiagPoint* out, std::size_t cap)
     static char age[16];
     static char frames[16];
     static char rejects[16];
+    static char nocrc[16];
     static char phase[24];
     static char mode[16];
     static char profile[8];
@@ -1091,9 +1157,8 @@ std::size_t diagnostics(p1app::Product::DiagPoint* out, std::size_t cap)
         json_num(age, sizeof(age), static_cast<int>((millis() - last) / 1000u));
     }
     json_num(frames, sizeof(frames), static_cast<int>(g_frames.load()));
-    const unsigned rej =
-        g_network.load() + g_key_fail.load() + g_length.load() + g_version.load() + g_type.load();
-    json_num(rejects, sizeof(rejects), static_cast<int>(rej));
+    json_num(rejects, sizeof(rejects), static_cast<int>(reject_total()));
+    json_num(nocrc, sizeof(nocrc), static_cast<int>(g_nocrc.load()));
 
     out[0] = {"link_rssi", "Link RSSI", "dBm", "signal_strength", rssi};
     out[1] = {"link_snr", "Link SNR", "dB", "signal_strength", snr};
@@ -1114,7 +1179,8 @@ std::size_t diagnostics(p1app::Product::DiagPoint* out, std::size_t cap)
     out[8] = {"link_mode", "Link mode", "", "", mode};
     out[9] = {"link_profile", "Link profile", "", "", profile};
     out[10] = {"link_step", "Link step", "", "", step};
-    return 11;
+    out[11] = {"link_no_crc", "No CRC", "", "", nocrc};
+    return 12;
 }
 
 void put_line(p1app::Product::StatusLine* out, std::size_t& n, std::size_t cap, const char* label,
@@ -1163,8 +1229,7 @@ std::size_t status_lines(p1app::Product::StatusLine* out, std::size_t cap)
                       step_txt, g_in_flight.load() != 0 ? " pending" : "", state_text(now));
     }
     const std::uint32_t last = g_last_ms.load();
-    const unsigned rej =
-        g_network.load() + g_key_fail.load() + g_length.load() + g_version.load() + g_type.load();
+    const unsigned rej = reject_total();
     if (last == 0) {
         std::snprintf(counts, sizeof(counts), "%u never rej %u", static_cast<unsigned>(g_frames.load()),
                       rej);
