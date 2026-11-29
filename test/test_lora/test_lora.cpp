@@ -1150,6 +1150,20 @@ void test_header_crc_bit()
     TEST_ASSERT_FALSE(p1lora::payload_crc_error(0xDF));
     TEST_ASSERT_TRUE(p1lora::payload_crc_error(0x20));
     TEST_ASSERT_TRUE(p1lora::payload_crc_error(0xA0));
+    // Bit 5 set is a crc reject even when the header still says CRC is present.
+    // A clear header bit with no error flag stays the no-crc reject.
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::RxAdmit::Crc),
+                      static_cast<int>(p1lora::admit_rx(0x40, 0x70)));
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::RxAdmit::Crc),
+                      static_cast<int>(p1lora::admit_rx(0x40, 0x20)));
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::RxAdmit::Crc),
+                      static_cast<int>(p1lora::admit_rx(0x00, 0x20)));
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::RxAdmit::NoCrc),
+                      static_cast<int>(p1lora::admit_rx(0x00, 0x50)));
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::RxAdmit::NoCrc),
+                      static_cast<int>(p1lora::admit_rx(0x3F, 0x00)));
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::RxAdmit::Packet),
+                      static_cast<int>(p1lora::admit_rx(0x40, 0x50)));
 }
 
 void test_link_offer_snr();

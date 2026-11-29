@@ -151,6 +151,7 @@ std::atomic<std::uint32_t> g_length{0};
 std::atomic<std::uint32_t> g_version{0};
 std::atomic<std::uint32_t> g_type{0};
 std::atomic<std::uint32_t> g_nocrc{0};
+std::atomic<std::uint32_t> g_crc{0};
 std::atomic<std::uint32_t> g_last_ms{0};
 std::atomic<std::uint8_t> g_last_kind{0};
 std::atomic<std::int16_t> g_rssi{0};
@@ -494,7 +495,7 @@ void push_heard(const Heard& item)
 unsigned reject_total()
 {
     return g_network.load() + g_key_fail.load() + g_length.load() + g_version.load() + g_type.load() +
-           g_nocrc.load();
+           g_nocrc.load() + g_crc.load();
 }
 
 #ifdef P1_DESK_TEST
@@ -671,10 +672,14 @@ void service_radio()
                       static_cast<unsigned>(len));
     }
 #endif
-    if (got == p1lora::Rx::NoCrc) {
-        g_nocrc.fetch_add(1);
+    if (got == p1lora::Rx::NoCrc || got == p1lora::Rx::Crc) {
+        if (got == p1lora::Rx::NoCrc) {
+            g_nocrc.fetch_add(1);
+        } else {
+            g_crc.fetch_add(1);
+        }
 #ifdef P1_DESK_TEST
-        log_reject("no crc", flags, len, buf);
+        log_reject(got == p1lora::Rx::NoCrc ? "no crc" : "crc", flags, len, buf);
 #endif
         return;
     }

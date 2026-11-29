@@ -124,9 +124,14 @@ Rx Radio::poll(uint8_t* buf, size_t cap, size_t& len, float& rssi, float& snr, R
     snr = radio_.getSNR();
     listen();
     len = packet > cap ? cap : packet;
-    // A header that says the payload has no CRC means the chip skipped the
-    // check and will not raise PayloadCrcError. Drop it before decode.
-    if (!header_crc_on(hop)) {
+    // Bit 5 is PayloadCrcError, read before readData cleared the flags.
+    // RadioLib 7.8.1 compares that bit with 0x20 after shifting it down to
+    // 0 or 1, so a real CRC error still comes back as a successful read.
+    const RxAdmit admit = admit_rx(hop, irq);
+    if (admit == RxAdmit::Crc) {
+        return Rx::Crc;
+    }
+    if (admit == RxAdmit::NoCrc) {
         return Rx::NoCrc;
     }
     if (status_ == RADIOLIB_ERR_CRC_MISMATCH) {

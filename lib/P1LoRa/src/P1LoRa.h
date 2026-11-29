@@ -30,6 +30,22 @@ inline bool payload_crc_error(std::uint8_t irq_flags)
     return (irq_flags & kIrqPayloadCrcError) != 0;
 }
 
+// Decision from the two registers, taken before RadioLib's read status.
+// A set PayloadCrcError flag is never decoded, even when the header still
+// says the CRC was present.
+enum class RxAdmit : std::uint8_t { Packet, NoCrc, Crc };
+
+inline RxAdmit admit_rx(std::uint8_t hop_channel, std::uint8_t irq_flags)
+{
+    if (payload_crc_error(irq_flags)) {
+        return RxAdmit::Crc;
+    }
+    if (!header_crc_on(hop_channel)) {
+        return RxAdmit::NoCrc;
+    }
+    return RxAdmit::Packet;
+}
+
 enum class ProfileId : std::uint8_t { A = 0, B = 1 };
 
 struct Step {
