@@ -1132,7 +1132,7 @@ const char* json_num(char* buf, std::size_t cap, int value)
 
 std::size_t diagnostics(p1app::Product::DiagPoint* out, std::size_t cap)
 {
-    if (out == nullptr || cap < 12) {
+    if (out == nullptr || cap < 13) {
         return 0;
     }
     static char rssi[16];
@@ -1147,6 +1147,7 @@ std::size_t diagnostics(p1app::Product::DiagPoint* out, std::size_t cap)
     static char mode[16];
     static char profile[8];
     static char step[24];
+    static char step_up[64];
     const LinkState now = link_state();
     if (g_have_signal.load()) {
         json_num(rssi, sizeof(rssi), g_rssi.load());
@@ -1190,7 +1191,14 @@ std::size_t diagnostics(p1app::Product::DiagPoint* out, std::size_t cap)
     out[9] = {"link_profile", "Link profile", "", "", profile};
     out[10] = {"link_step", "Link step", "", "", step};
     out[11] = {"link_no_crc", "No CRC", "", "", nocrc};
-    return 12;
+    char reason[48];
+    reason[0] = '\0';
+    if (g_link != nullptr) {
+        g_link->step_up_text(reason, sizeof reason, duty_clock());
+    }
+    std::snprintf(step_up, sizeof step_up, "\"%s\"", reason);
+    out[12] = {"link_step_up", "Step up", "", "", step_up};
+    return 13;
 }
 
 void put_line(p1app::Product::StatusLine* out, std::size_t& n, std::size_t cap, const char* label,
