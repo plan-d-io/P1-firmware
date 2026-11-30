@@ -583,7 +583,8 @@ void test_link_step_up()
     w.run_until(180000u);
     TEST_ASSERT_TRUE(both_at(w, 4, p1lora::ProfileId::A, p1lora::LinkView::Run));
     const std::uint32_t at = w.watch_ms;
-    w.set_snr(48);
+    // 5.5 dB clears the normal SF7 gate (5.0 dB) and not the fast gate (7.5 dB).
+    w.set_snr(22);
     w.loss_a[5] = 100;
     w.run_until(at + 110u * 60u * 1000u);
     TEST_ASSERT_EQUAL_UINT8(4, w.tx.step());
@@ -591,7 +592,7 @@ void test_link_step_up()
     w.run_until(at + 130u * 60u * 1000u);
     TEST_ASSERT_TRUE(w.offers.size() >= 1);
     const std::uint32_t first = w.offers.back().ms;
-    TEST_ASSERT_EQUAL_UINT32(7188310u, first - at);
+    TEST_ASSERT_EQUAL_UINT32(7200910u, first - at);
     TEST_ASSERT_EQUAL_UINT8(5, w.offers.back().step);
     TEST_ASSERT_EQUAL_UINT8(4, w.tx.step());
     TEST_ASSERT_EQUAL_UINT8(4, w.rx.step());
@@ -602,7 +603,7 @@ void test_link_step_up()
     w.run_until(first + 4u * 60u * 60u * 1000u + 10u * 60u * 1000u);
     TEST_ASSERT_TRUE(w.offers.size() > n1);
     const std::uint32_t second = w.offers.back().ms;
-    TEST_ASSERT_EQUAL_UINT32(14460200u, second - first);
+    TEST_ASSERT_EQUAL_UINT32(14460400u, second - first);
     TEST_ASSERT_EQUAL_UINT8(5, w.offers.back().step);
 
     const std::uint32_t n2 = static_cast<std::uint32_t>(w.offers.size());
@@ -611,7 +612,7 @@ void test_link_step_up()
     w.run_until(second + 8u * 60u * 60u * 1000u + 10u * 60u * 1000u);
     TEST_ASSERT_TRUE(w.offers.size() > n2);
     const std::uint32_t third = w.offers.back().ms;
-    TEST_ASSERT_EQUAL_UINT32(28861600u, third - second);
+    TEST_ASSERT_EQUAL_UINT32(28861400u, third - second);
     TEST_ASSERT_EQUAL_UINT8(5, w.offers.back().step);
     w.run_until(third + 120000u);
     TEST_ASSERT_EQUAL_UINT8(4, w.tx.step());
@@ -634,7 +635,7 @@ void test_link_step_up()
     w.watch_step = 4;
     w.watch_ms = 0xFFFFFFFFu;
     w.run_until(dropped + 130u * 60u * 1000u);
-    TEST_ASSERT_EQUAL_UINT32(7213460u, w.watch_ms - dropped);
+    TEST_ASSERT_EQUAL_UINT32(7213860u, w.watch_ms - dropped);
     TEST_ASSERT_TRUE(both_at(w, 4, p1lora::ProfileId::A, p1lora::LinkView::Run));
     finish(w, "step-up");
 }
@@ -1054,4 +1055,318 @@ void test_link_candidate_median()
     TEST_ASSERT_TRUE(as_median != as_worst);
     TEST_ASSERT_EQUAL_UINT32(51866u, w.offers[0].ms);
     finish(w, "median");
+}
+
+p1lora::LinkSettings stored_at(std::uint8_t step, p1lora::LinkMode mode = p1lora::LinkMode::Auto)
+{
+    p1lora::LinkSettings settings;
+    settings.saved = true;
+    settings.mode = mode;
+    settings.profile = p1lora::ProfileId::A;
+    settings.last_good_step = step;
+    settings.locked_step = step;
+    return settings;
+}
+
+void hear_frames(p1lora::RxLink& rx, std::uint32_t at, std::uint8_t& counter, std::int16_t snr, int heard,
+                 int lost)
+{
+    for (int i = 0; i < heard; ++i) {
+        if (i > 0 && lost > 0) {
+            counter = static_cast<std::uint8_t>(counter + 1u);
+            --lost;
+        }
+        p1lora::Heard frame{};
+        frame.kind = p1lora::AirKind::Reading;
+        frame.counter = counter;
+        frame.snr_qdb = snr;
+        rx.on_uplink(at, frame);
+        counter = static_cast<std::uint8_t>(counter + 1u);
+    }
+}
+
+void test_link_fast_step()
+{
+    p1lora::Duty duty(360000u);
+    p1lora::RxLink rx(stored_at(0), duty, true);
+    char why[48];
+    rx.step_up_text(why, sizeof why, 0);
+    TEST_ASSERT_EQUAL_STRING("wait 15 left", why);
+
+    // 1.25 dB, no loss, 25 frames inside the fast window. Offer at 15 min, not before.
+    std::uint8_t counter = 0;
+    hear_frames(rx, 600000u, counter, 5, 25, 0);
+    rx.step_up_text(why, sizeof why, 899999u);
+    TEST_ASSERT_EQUAL_STRING("wait 1 left", why);
+    p1lora::AirAction early = rx.poll(899999u);
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(early.kind));
+    rx.step_up_text(why, sizeof why, 900000u);
+    TEST_ASSERT_EQUAL_STRING("ready", why);
+    p1lora::AirAction offer = rx.poll(900000u);
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(offer.kind));
+    TEST_ASSERT_EQUAL_UINT8(1, offer.step);
+    TEST_ASSERT_EQUAL_STRING(" up fast", rx.offer_tag());
+
+    // The offer reverts. The next try from this step is the 4 h back-off, not another 15 min.
+    std::uint32_t back = 900000u;
+    for (int i = 0; i < 10 && rx.step() != 0; ++i) {
+        back += 60000u;
+        rx.poll(back);
+    }
+    TEST_ASSERT_EQUAL_UINT8(0, rx.step());
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::LinkView::Run), static_cast<int>(rx.view()));
+    rx.step_up_text(why, sizeof why, back);
+    TEST_ASSERT_EQUAL_STRING("backoff 4", why);
+    p1lora::AirAction soon = rx.poll(back + 15u * 60u * 1000u);
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(soon.kind));
+    counter = 0;
+    hear_frames(rx, back + 4u * 60u * 60u * 1000u - 600000u, counter, 5, 25, 0);
+    p1lora::AirAction again = rx.poll(back + 4u * 60u * 60u * 1000u);
+    TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(again.kind));
+    TEST_ASSERT_EQUAL_UINT8(1, again.step);
+    TEST_ASSERT_EQUAL_STRING(" up", rx.offer_tag());
+}
+
+void test_link_fast_chain()
+{
+    // Stored SF12, 1.25 dB, no loss. The same resume a reboot does.
+    World w(stored_at(0));
+    w.set_snr(5);
+    w.run_until(14u * 60u * 1000u);
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<std::uint32_t>(w.offers.size()));
+    TEST_ASSERT_EQUAL_UINT8(0, w.rx.step());
+
+    w.watch_step = 1;
+    w.watch_ms = 0xFFFFFFFFu;
+    w.run_until(20u * 60u * 1000u);
+    TEST_ASSERT_TRUE(w.offers.size() >= 1);
+    const std::uint32_t sf11 = w.offers[0].ms;
+    TEST_ASSERT_EQUAL_UINT8(1, w.offers[0].step);
+    TEST_ASSERT_EQUAL_UINT32(913900u, sf11);
+    if (w.watch_ms == 0xFFFFFFFFu) {
+        w.run_until(sf11 + 180000u);
+    }
+    TEST_ASSERT_TRUE(both_at(w, 1, p1lora::ProfileId::A, p1lora::LinkView::Run));
+    const std::uint32_t on11 = w.watch_ms;
+    TEST_ASSERT_EQUAL_UINT32(944218u, on11);
+
+    const std::uint32_t n11 = static_cast<std::uint32_t>(w.offers.size());
+    w.watch_step = 2;
+    w.watch_ms = 0xFFFFFFFFu;
+    w.run_until(on11 + 14u * 60u * 1000u);
+    TEST_ASSERT_EQUAL_UINT32(n11, static_cast<std::uint32_t>(w.offers.size()));
+    w.run_until(on11 + 20u * 60u * 1000u);
+    TEST_ASSERT_TRUE(w.offers.size() > n11);
+    const std::uint32_t sf10 = w.offers[n11].ms;
+    TEST_ASSERT_EQUAL_UINT8(2, w.offers[n11].step);
+    TEST_ASSERT_EQUAL_UINT32(1846803u, sf10);
+    TEST_ASSERT_EQUAL_UINT32(902585u, sf10 - on11);
+    if (w.watch_ms == 0xFFFFFFFFu) {
+        w.run_until(sf10 + 180000u);
+    }
+    TEST_ASSERT_TRUE(both_at(w, 2, p1lora::ProfileId::A, p1lora::LinkView::Run));
+    const std::uint32_t on10 = w.watch_ms;
+    TEST_ASSERT_EQUAL_UINT32(1885981u, on10);
+
+    const std::uint32_t n10 = static_cast<std::uint32_t>(w.offers.size());
+    w.run_until(on10 + 110u * 60u * 1000u);
+    TEST_ASSERT_EQUAL_UINT32(n10, static_cast<std::uint32_t>(w.offers.size()));
+    w.watch_step = 3;
+    w.watch_ms = 0xFFFFFFFFu;
+    w.run_until(on10 + 130u * 60u * 1000u);
+    TEST_ASSERT_TRUE(w.offers.size() > n10);
+    const std::uint32_t sf9 = w.offers[n10].ms;
+    TEST_ASSERT_EQUAL_UINT8(3, w.offers[n10].step);
+    TEST_ASSERT_EQUAL_UINT32(9090800u, sf9);
+    TEST_ASSERT_EQUAL_UINT32(7204819u, sf9 - on10);
+    if (w.watch_ms == 0xFFFFFFFFu) {
+        w.run_until(sf9 + 180000u);
+    }
+    TEST_ASSERT_TRUE(both_at(w, 3, p1lora::ProfileId::A, p1lora::LinkView::Run));
+
+    const std::uint32_t n9 = static_cast<std::uint32_t>(w.offers.size());
+    w.run_until(w.now + 30u * 60u * 1000u);
+    TEST_ASSERT_EQUAL_UINT32(n9, static_cast<std::uint32_t>(w.offers.size()));
+    TEST_ASSERT_EQUAL_UINT8(3, w.rx.step());
+    finish(w, "fast-chain");
+}
+
+void test_link_step_up_reason()
+{
+    char why[48];
+
+    {
+        // A failed search offer caps the next step at SF12. Once the link is
+        // back in run, that cap is why it will not step up.
+        p1lora::Duty duty(360000u);
+        p1lora::RxLink rx(p1lora::LinkSettings{}, duty, true);
+        for (std::uint8_t i = 0; i < 3; ++i) {
+            p1lora::Heard probe{};
+            probe.kind = p1lora::AirKind::Probe;
+            probe.counter = i;
+            probe.snr_qdb = -30;
+            rx.on_uplink(1000u * (i + 1u), probe);
+        }
+        std::uint32_t at = 3000u;
+        for (int i = 0; i < 15 && rx.view() != p1lora::LinkView::Search; ++i) {
+            at += 60000u;
+            rx.poll(at);
+        }
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::LinkView::Search), static_cast<int>(rx.view()));
+        TEST_ASSERT_TRUE(rx.request(p1lora::LinkMode::Auto, p1lora::ProfileId::A, 0, 0));
+        p1lora::Heard apply{};
+        apply.kind = p1lora::AirKind::Reading;
+        apply.counter = 0;
+        apply.snr_qdb = 5;
+        apply.accepted = true;
+        rx.on_uplink(at + 1000u, apply);
+        rx.step_up_text(why, sizeof why, at + 1000u);
+        TEST_ASSERT_EQUAL_STRING("cap", why);
+    }
+    {
+        p1lora::Duty duty(360000u);
+        p1lora::RxLink rx(stored_at(5), duty, true);
+        rx.step_up_text(why, sizeof why, 0);
+        TEST_ASSERT_EQUAL_STRING("top step", why);
+    }
+    {
+        p1lora::Duty duty(360000u);
+        p1lora::RxLink rx(stored_at(0, p1lora::LinkMode::Locked), duty, true);
+        rx.step_up_text(why, sizeof why, 0);
+        TEST_ASSERT_EQUAL_STRING("locked", why);
+    }
+    {
+        p1lora::Duty duty(360000u);
+        p1lora::RxLink rx(stored_at(0), duty, true);
+        TEST_ASSERT_TRUE(rx.request(p1lora::LinkMode::Locked, p1lora::ProfileId::A, 0, 0));
+        rx.step_up_text(why, sizeof why, 1000u);
+        TEST_ASSERT_EQUAL_STRING("busy", why);
+    }
+    {
+        // 0.25 dB under the fast SF11 gate (−2.75 vs −2.50). No fast offer; the 2 h offer still comes.
+        p1lora::Duty duty(360000u);
+        p1lora::RxLink rx(stored_at(0), duty, true);
+        std::uint8_t counter = 0;
+        hear_frames(rx, 600000u, counter, -11, 25, 0);
+        p1lora::AirAction held = rx.poll(900000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(held.kind));
+        rx.step_up_text(why, sizeof why, 900000u);
+        TEST_ASSERT_EQUAL_STRING("wait 105 left", why);
+        p1lora::AirAction offer = rx.poll(7200000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(offer.kind));
+        TEST_ASSERT_EQUAL_STRING(" up", rx.offer_tag());
+    }
+    {
+        // Median too low for the normal gate as well: −6.00 dB, SF11 wants −5.00.
+        p1lora::Duty duty(360000u);
+        p1lora::RxLink rx(stored_at(0), duty, true);
+        std::uint8_t counter = 0;
+        hear_frames(rx, 6000000u, counter, -24, 25, 0);
+        rx.step_up_text(why, sizeof why, 7200000u);
+        TEST_ASSERT_EQUAL_STRING("snr -6.00 need -5.00", why);
+        p1lora::AirAction offer = rx.poll(7200000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(offer.kind));
+    }
+    {
+        // 8% over the last 2 h offers. 12% does not. A bad first hour then a clean 2 h offers.
+        p1lora::Duty duty_ok(360000u);
+        p1lora::RxLink ok(stored_at(0), duty_ok, true);
+        std::uint8_t counter = 0;
+        hear_frames(ok, 3600000u, counter, 5, 92, 8);
+        p1lora::AirAction offer = ok.poll(7200000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(offer.kind));
+        TEST_ASSERT_EQUAL_STRING(" up", ok.offer_tag());
+
+        p1lora::Duty duty_bad(360000u);
+        p1lora::RxLink bad(stored_at(0), duty_bad, true);
+        counter = 0;
+        hear_frames(bad, 3600000u, counter, 5, 88, 12);
+        bad.step_up_text(why, sizeof why, 7200000u);
+        TEST_ASSERT_EQUAL_STRING("loss 12", why);
+        p1lora::AirAction none = bad.poll(7200000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(none.kind));
+
+        p1lora::Duty duty_old(360000u);
+        p1lora::RxLink faded(stored_at(0), duty_old, true);
+        counter = 0;
+        hear_frames(faded, 600000u, counter, 5, 20, 20);
+        p1lora::AirAction blocked = faded.poll(900000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(blocked.kind));
+        counter = 0;
+        hear_frames(faded, 10800000u, counter, 5, 25, 0);
+        p1lora::AirAction later = faded.poll(10800000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(later.kind));
+    }
+    {
+        // 12% inside the fast window blocks it. Under 10% allows it. Under 20 frames does not.
+        p1lora::Duty duty_loss(360000u);
+        p1lora::RxLink lossy(stored_at(0), duty_loss, true);
+        std::uint8_t counter = 0;
+        hear_frames(lossy, 600000u, counter, 5, 22, 3);
+        lossy.step_up_text(why, sizeof why, 900000u);
+        TEST_ASSERT_EQUAL_STRING("loss 12", why);
+        p1lora::AirAction none = lossy.poll(900000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(none.kind));
+
+        p1lora::Duty duty_clean(360000u);
+        p1lora::RxLink clean(stored_at(0), duty_clean, true);
+        counter = 0;
+        hear_frames(clean, 600000u, counter, 5, 23, 2);
+        p1lora::AirAction offer = clean.poll(900000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(offer.kind));
+        TEST_ASSERT_EQUAL_STRING(" up fast", clean.offer_tag());
+
+        p1lora::Duty duty_few(360000u);
+        p1lora::RxLink few(stored_at(0), duty_few, true);
+        counter = 0;
+        hear_frames(few, 600000u, counter, 5, 19, 0);
+        p1lora::AirAction quiet = few.poll(900000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(quiet.kind));
+        few.step_up_text(why, sizeof why, 900000u);
+        TEST_ASSERT_EQUAL_STRING("wait 105 left", why);
+    }
+    {
+        // Desk dwell of 5 min: the fast wait is 5 min.
+        p1lora::Duty duty(360000u);
+        p1lora::RxLink rx(stored_at(0), duty, true);
+        rx.set_step_up_ms(5u * 60u * 1000u);
+        std::uint8_t counter = 0;
+        hear_frames(rx, 240000u, counter, 5, 25, 0);
+        p1lora::AirAction early = rx.poll(299999u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(early.kind));
+        p1lora::AirAction offer = rx.poll(300000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(offer.kind));
+        TEST_ASSERT_EQUAL_STRING(" up fast", rx.offer_tag());
+    }
+    {
+        // Step down for loss. SNR stays high, so only the 24 h block stops the fast path.
+        p1lora::Duty duty(360000u);
+        p1lora::RxLink rx(stored_at(2), duty, true);
+        std::uint8_t counter = 0;
+        hear_frames(rx, 1000u, counter, 48, 37, 13);
+        p1lora::Heard apply{};
+        apply.kind = p1lora::AirKind::Reading;
+        apply.counter = counter;
+        apply.snr_qdb = 48;
+        apply.accepted = true;
+        rx.on_uplink(1000u, apply);
+        counter = static_cast<std::uint8_t>(counter + 1u);
+        p1lora::Heard commit{};
+        commit.kind = p1lora::AirKind::Reading;
+        commit.counter = counter;
+        commit.snr_qdb = 48;
+        rx.on_uplink(2000u, commit);
+        TEST_ASSERT_EQUAL_UINT8(1, rx.step());
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::LinkView::Run), static_cast<int>(rx.view()));
+        counter = static_cast<std::uint8_t>(counter + 1u);
+        hear_frames(rx, 2000u + 870000u, counter, 48, 25, 0);
+        p1lora::AirAction fast = rx.poll(2000u + 900000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(fast.kind));
+        TEST_ASSERT_EQUAL_UINT8(1, rx.step());
+        hear_frames(rx, 2000u + 7170000u, counter, 48, 25, 0);
+        p1lora::AirAction slow = rx.poll(2000u + 7200000u);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(slow.kind));
+        TEST_ASSERT_EQUAL_UINT8(2, slow.step);
+        TEST_ASSERT_EQUAL_STRING(" up", rx.offer_tag());
+    }
 }

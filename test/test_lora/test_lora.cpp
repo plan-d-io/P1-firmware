@@ -1183,6 +1183,9 @@ void test_link_duty_windows();
 void test_link_loss_burst();
 void test_link_confirm_quota();
 void test_link_candidate_median();
+void test_link_fast_step();
+void test_link_fast_chain();
+void test_link_step_up_reason();
 
 extern "C" void setUp() {}
 extern "C" void tearDown() {}
@@ -1234,5 +1237,8 @@ int main()
     RUN_TEST(test_link_loss_burst);
     RUN_TEST(test_link_confirm_quota);
     RUN_TEST(test_link_candidate_median);
+    RUN_TEST(test_link_fast_step);
+    RUN_TEST(test_link_fast_chain);
+    RUN_TEST(test_link_step_up_reason);
     return UNITY_END();
 }

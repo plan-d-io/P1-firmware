@@ -17,6 +17,7 @@
 
 #include "P1LoRa.h"
 
+#include <cstddef>
 #include <cstdint>
 
 namespace p1lora {
@@ -28,9 +29,18 @@ constexpr std::int16_t kBwOctaveQdb = 12;      // 3.0 dB, 10·log10(2)
 
 constexpr std::uint8_t kLossSpan = 50;
 constexpr std::uint8_t kLossDownPct = 25;      // step down above this, not at it
-constexpr std::uint8_t kStepUpLossPct = 1;     // step up strictly under this
+constexpr std::uint8_t kStepUpLossPct = 10;    // step up strictly under this
 constexpr std::uint32_t kStepUpMs = 2u * 60u * 60u * 1000u;
 constexpr std::uint32_t kStepUpMaxMs = 24u * 60u * 60u * 1000u;
+// Large margin: 15 min instead of 2 h. The extra is on top of the 10 + 2.5 dB gate.
+constexpr std::uint32_t kFastStepUpMs = 15u * 60u * 1000u;
+constexpr std::int16_t kFastStepUpExtraQdb = 20;  // 5.0 dB
+constexpr std::uint8_t kFastStepUpMinHeard = 20;
+constexpr std::uint32_t kFastBlockMs = 24u * 60u * 60u * 1000u;
+// Loss for a step up is counted over the wait, in fixed buckets. No heap.
+constexpr std::uint32_t kLossBucketMs = 5u * 60u * 1000u;
+constexpr std::uint8_t kLossBuckets = 24;         // 2 h
+constexpr std::uint8_t kFastLossBuckets = 3;      // 15 min
 constexpr std::uint32_t kSlowProbeMs = 12000;  // slower than this: 3 of 4, else 7 of 10
 constexpr std::uint32_t kSilenceFloorMs = 120000;
 constexpr std::uint32_t kRevertFloorMs = 60000;
@@ -226,7 +236,12 @@ public:
     // True while a command is queued, a change is confirming or switching, or a revert is armed.
     bool in_flight() const;
     // Desk dwell. Replaces the 2 h step-up wait, including the next reset.
+    // The fast wait is the shorter of 15 min and this dwell.
     void set_step_up_ms(std::uint32_t ms);
+    // Why a step up is not happening, or "ready". Empty when out is null.
+    void step_up_text(char* out, std::size_t cap, std::uint32_t now_ms);
+    // " up fast", " up", or "" while a step-up offer is in flight.
+    const char* offer_tag() const;
 
     LinkView view() const;
     LinkMode mode() const { return mode_; }
@@ -264,12 +279,28 @@ private:
     void commit_run(std::uint32_t now_ms);
     void store_committed();
     AirAction begin_send(std::uint32_t now_ms, AirKind kind, bool with_command);
-    void note_counter(std::uint8_t counter);
+    void note_counter(std::uint8_t counter, std::uint32_t now_ms);
     void note_probe(std::uint8_t counter);
     void clear_quality();
     void clear_candidate();
     bool loss_over_limit() const;
-    bool step_up_ready(std::uint32_t now_ms) const;
+    void roll_loss(std::uint32_t now_ms);
+    void loss_window(std::uint8_t buckets, std::uint32_t& heard, std::uint32_t& lost) const;
+
+    enum class StepHold : std::uint8_t { Locked, Busy, Top, Cap, Wait, Loss, Snr, Backoff, Ready };
+
+    struct StepUpView {
+        StepHold hold = StepHold::Busy;
+        bool fast = false;
+        std::uint32_t wait_left_ms = 0;
+        std::uint8_t loss_pct = 0;
+        std::int16_t snr_qdb = 0;
+        std::int16_t need_qdb = 0;
+        std::uint32_t backoff_h = 0;
+    };
+
+    StepUpView step_up_view(std::uint32_t now_ms);
+    bool step_up_ready(std::uint32_t now_ms);
     std::int16_t median_qdb() const;
     void queue_down();
     AirAction start_offer(std::uint32_t now_ms, std::uint8_t step, bool step_up);
@@ -324,6 +355,22 @@ private:
     std::uint8_t loss_at_ = 0;
     std::uint32_t stay_ok_ = 0;
     std::uint32_t stay_lost_ = 0;
+    struct LossBucket {
+        std::uint16_t heard = 0;
+        std::uint16_t lost = 0;
+    };
+    LossBucket loss_buckets_[kLossBuckets]{};
+    std::uint8_t loss_bucket_i_ = 0;
+    std::uint32_t loss_bucket_ms_ = 0;
+    bool loss_bucket_armed_ = false;
+    // Set when a step-up offer from this step fails. Cleared when a step commits.
+    bool fast_off_ = false;
+    // After a step down for loss or silence, no fast path until this time.
+    std::uint32_t fast_block_until_ = 0;
+    bool arm_fast_block_ = false;
+    bool offer_fast_ = false;
+    bool defer_fast_ = false;
+    bool step_up_fast_ = false;
     std::uint16_t snr_hist_[256]{};
     std::uint32_t snr_n_ = 0;
     std::uint8_t offer_cap_ = kNoOfferCap;

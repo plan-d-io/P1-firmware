@@ -376,8 +376,8 @@ void note_link_line()
     last_step = step;
     char step_txt[16];
     format_step(step_txt, sizeof step_txt, id, step);
-    Serial.printf("link %s %c step %u %s%s\n", view_name(view), id == p1lora::ProfileId::B ? 'B' : 'A', step,
-                  step_txt, g_link->in_flight() ? " pending" : "");
+    Serial.printf("link %s %c step %u %s%s%s\n", view_name(view), id == p1lora::ProfileId::B ? 'B' : 'A', step,
+                  step_txt, g_link->in_flight() ? " pending" : "", g_link->offer_tag());
     publish_link_snap();
 }
 
@@ -1106,11 +1106,16 @@ bool serial_cmd(char* line)
         format_step(step_txt, sizeof step_txt, id, g_step.load());
         const p1lora::LinkView view = static_cast<p1lora::LinkView>(g_view_id.load());
         const unsigned dwell = g_dwell_min.load() == 0 ? 120u : g_dwell_min.load();
-        Serial.printf("link %s mode %s profile %c step %u %s last %u%s snroffset %d drop %u dwell %u\n",
+        char why[48];
+        why[0] = '\0';
+        if (g_link != nullptr) {
+            g_link->step_up_text(why, sizeof why, duty_clock());
+        }
+        Serial.printf("link %s mode %s profile %c step %u %s last %u%s snroffset %d drop %u dwell %u step_up %s%s\n",
                       view_name(view), g_mode_id.load() == 1 ? "locked" : "auto",
                       id == p1lora::ProfileId::B ? 'B' : 'A', g_step.load(), step_txt, g_last_good.load(),
                       g_in_flight.load() != 0 ? " pending" : "", g_snr_offset.load(), g_drop_pct.load(),
-                      dwell);
+                      dwell, why, g_link != nullptr ? g_link->offer_tag() : "");
         return true;
     }
 #else

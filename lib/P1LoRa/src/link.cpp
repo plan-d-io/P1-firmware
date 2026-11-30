@@ -1,5 +1,7 @@
 #include "link.h"
 
+#include <cstdio>
+
 namespace p1lora {
 namespace {
 
@@ -613,6 +615,13 @@ void RxLink::clear_quality()
     loss_at_ = 0;
     stay_ok_ = 0;
     stay_lost_ = 0;
+    loss_bucket_armed_ = false;
+    loss_bucket_i_ = 0;
+    loss_bucket_ms_ = 0;
+    for (LossBucket& bucket : loss_buckets_) {
+        bucket.heard = 0;
+        bucket.lost = 0;
+    }
     snr_n_ = 0;
     for (std::uint16_t& bin : snr_hist_) {
         bin = 0;
@@ -629,6 +638,7 @@ void RxLink::clear_candidate()
 
 void RxLink::enter(ProfileId id, std::uint8_t step, Phase phase, std::uint32_t now_ms)
 {
+    const std::uint8_t previous = step_;
     const bool moved = id != profile_ || step != step_;
     profile_ = id;
     step_ = step;
@@ -639,6 +649,10 @@ void RxLink::enter(ProfileId id, std::uint8_t step, Phase phase, std::uint32_t n
         if (!preserve_step_up_) {
             step_up_wait_ms_ = step_up_base_ms_;
         }
+        if (step < previous && arm_fast_block_) {
+            const std::uint64_t until = static_cast<std::uint64_t>(now_ms) + kFastBlockMs;
+            fast_block_until_ = until > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(until);
+        }
         clear_quality();
         step_entered_ms_ = now_ms;
         probes_heard_ = 0;
@@ -648,6 +662,7 @@ void RxLink::enter(ProfileId id, std::uint8_t step, Phase phase, std::uint32_t n
         cand_n_ = 0;
     }
     preserve_step_up_ = false;
+    arm_fast_block_ = false;
     if (phase_ == Phase::Search) {
         clear_candidate();
     }
@@ -678,6 +693,7 @@ void RxLink::revert(std::uint32_t now_ms)
         const std::uint32_t doubled = step_up_wait_ms_ > (kStepUpMaxMs / 2u) ? kStepUpMaxMs : step_up_wait_ms_ * 2u;
         step_up_wait_ms_ = doubled > kStepUpMaxMs ? kStepUpMaxMs : doubled;
         preserve_step_up_ = true;
+        fast_off_ = true;
     }
     if (!have) {
         mode_ = LinkMode::Auto;
@@ -719,6 +735,16 @@ void RxLink::commit_run(std::uint32_t now_ms)
     offer_cap_ = kNoOfferCap;
     step_up_wait_ms_ = step_up_base_ms_;
     step_up_attempt_ = false;
+    step_up_fast_ = false;
+    fast_off_ = false;
+    step_entered_ms_ = now_ms;
+    loss_bucket_armed_ = false;
+    loss_bucket_i_ = 0;
+    loss_bucket_ms_ = 0;
+    for (LossBucket& bucket : loss_buckets_) {
+        bucket.heard = 0;
+        bucket.lost = 0;
+    }
     store_committed();
 }
 
@@ -743,8 +769,9 @@ AirAction RxLink::begin_send(std::uint32_t now_ms, AirKind kind, bool with_comma
     return action;
 }
 
-void RxLink::note_counter(std::uint8_t counter)
+void RxLink::note_counter(std::uint8_t counter, std::uint32_t now_ms)
 {
+    roll_loss(now_ms);
     auto push = [&](bool lost) {
         if (loss_fill_ == kLossSpan) {
             if (loss_ring_[loss_at_] != 0 && loss_count_ > 0) {
@@ -762,6 +789,14 @@ void RxLink::note_counter(std::uint8_t counter)
             ++stay_lost_;
         } else {
             ++stay_ok_;
+        }
+        LossBucket& bucket = loss_buckets_[loss_bucket_i_];
+        if (lost) {
+            if (bucket.lost < 0xFFFF) {
+                ++bucket.lost;
+            }
+        } else if (bucket.heard < 0xFFFF) {
+            ++bucket.heard;
         }
     };
     if (!have_counter_) {
@@ -822,33 +857,232 @@ std::int16_t RxLink::median_qdb() const
     return 127;
 }
 
-bool RxLink::step_up_ready(std::uint32_t now_ms) const
+void RxLink::roll_loss(std::uint32_t now_ms)
 {
-    if (mode_ != LinkMode::Auto || phase_ != Phase::Run || cmd_.on || revert_on_ || defer_offer_) {
-        return false;
+    if (!loss_bucket_armed_) {
+        loss_bucket_armed_ = true;
+        loss_bucket_ms_ = step_entered_ms_;
+        if (now_ms < loss_bucket_ms_) {
+            loss_bucket_ms_ = now_ms;
+        }
+    }
+    if (now_ms < loss_bucket_ms_) {
+        return;
+    }
+    const std::uint32_t steps = (now_ms - loss_bucket_ms_) / kLossBucketMs;
+    if (steps == 0) {
+        return;
+    }
+    if (steps >= kLossBuckets) {
+        for (LossBucket& bucket : loss_buckets_) {
+            bucket.heard = 0;
+            bucket.lost = 0;
+        }
+        loss_bucket_i_ = 0;
+        loss_bucket_ms_ = now_ms;
+        return;
+    }
+    for (std::uint32_t i = 0; i < steps; ++i) {
+        loss_bucket_i_ = static_cast<std::uint8_t>((loss_bucket_i_ + 1u) % kLossBuckets);
+        loss_buckets_[loss_bucket_i_].heard = 0;
+        loss_buckets_[loss_bucket_i_].lost = 0;
+    }
+    loss_bucket_ms_ += steps * kLossBucketMs;
+}
+
+void RxLink::loss_window(std::uint8_t buckets, std::uint32_t& heard, std::uint32_t& lost) const
+{
+    heard = 0;
+    lost = 0;
+    if (buckets > kLossBuckets) {
+        buckets = kLossBuckets;
+    }
+    for (std::uint8_t i = 0; i < buckets; ++i) {
+        const std::uint8_t idx =
+            static_cast<std::uint8_t>((loss_bucket_i_ + kLossBuckets - i) % kLossBuckets);
+        heard += loss_buckets_[idx].heard;
+        lost += loss_buckets_[idx].lost;
+    }
+}
+
+namespace {
+
+bool loss_under(std::uint32_t heard, std::uint32_t lost)
+{
+    const std::uint32_t span = heard + lost;
+    return span > 0 && lost * 100u < static_cast<std::uint32_t>(kStepUpLossPct) * span;
+}
+
+std::uint8_t loss_pct_of(std::uint32_t heard, std::uint32_t lost)
+{
+    const std::uint32_t span = heard + lost;
+    if (span == 0) {
+        return 100;
+    }
+    const std::uint32_t pct = (lost * 100u) / span;
+    return pct > 100u ? 100 : static_cast<std::uint8_t>(pct);
+}
+
+void fmt_qdb(char* dst, std::size_t cap, std::int16_t qdb)
+{
+    const bool neg = qdb < 0;
+    const int v = neg ? -static_cast<int>(qdb) : static_cast<int>(qdb);
+    std::snprintf(dst, cap, "%s%d.%02d", neg ? "-" : "", v / 4, (v % 4) * 25);
+}
+
+}  // namespace
+
+RxLink::StepUpView RxLink::step_up_view(std::uint32_t now_ms)
+{
+    StepUpView view;
+    roll_loss(now_ms);
+    if (cmd_.on || revert_on_ || defer_offer_ || phase_ != Phase::Run) {
+        view.hold = StepHold::Busy;
+        return view;
+    }
+    if (mode_ != LinkMode::Auto) {
+        view.hold = StepHold::Locked;
+        return view;
     }
     const Profile& here = ::p1lora::profile(profile_);
     if (static_cast<std::uint8_t>(step_ + 1u) >= here.step_count) {
-        return false;
+        view.hold = StepHold::Top;
+        return view;
     }
     const std::uint8_t next = static_cast<std::uint8_t>(step_ + 1u);
     if (offer_cap_ != kNoOfferCap && next > offer_cap_) {
-        return false;
+        view.hold = StepHold::Cap;
+        return view;
     }
-    if (now_ms < step_entered_ms_ || now_ms - step_entered_ms_ < step_up_wait_ms_) {
-        return false;
+    const std::uint32_t elapsed = now_ms >= step_entered_ms_ ? now_ms - step_entered_ms_ : 0;
+    const std::uint32_t fast_wait = step_up_base_ms_ < kFastStepUpMs ? step_up_base_ms_ : kFastStepUpMs;
+    const bool blocked = fast_block_until_ != 0 && now_ms < fast_block_until_;
+    const bool fast_open = !fast_off_ && !blocked;
+    std::uint32_t heard_fast = 0;
+    std::uint32_t lost_fast = 0;
+    std::uint32_t heard_slow = 0;
+    std::uint32_t lost_slow = 0;
+    loss_window(kFastLossBuckets, heard_fast, lost_fast);
+    loss_window(kLossBuckets, heard_slow, lost_slow);
+    const std::int16_t adj =
+        adjust_snr_qdb(median_qdb(), here.steps[step_].bw_hz, here.steps[next].bw_hz);
+    const std::int16_t fast_need = static_cast<std::int16_t>(floor_qdb(here.steps[next].sf) + kOfferMarginQdb +
+                                                             kFastStepUpExtraQdb);
+    const std::int16_t slow_need =
+        static_cast<std::int16_t>(floor_qdb(here.steps[next].sf) + kOfferMarginQdb + kStepUpExtraQdb);
+    const bool have_snr = snr_n_ != 0;
+    const bool fast_snr = have_snr && adj >= fast_need;
+    const bool slow_snr = have_snr && adj >= slow_need;
+    const bool fast_loss = loss_under(heard_fast, lost_fast);
+    const bool fast_heard = heard_fast >= kFastStepUpMinHeard;
+    const bool slow_loss = loss_under(heard_slow, lost_slow);
+    const bool fast_due = elapsed >= fast_wait;
+    const bool slow_due = elapsed >= step_up_wait_ms_;
+    if (fast_open && fast_due && fast_snr && fast_loss && fast_heard) {
+        view.hold = StepHold::Ready;
+        view.fast = true;
+        return view;
     }
-    const std::uint32_t span = stay_ok_ + stay_lost_;
-    if (span == 0 || snr_n_ == 0 || stay_lost_ * 100u >= static_cast<std::uint32_t>(kStepUpLossPct) * span) {
-        return false;
+    if (slow_due && slow_snr && slow_loss) {
+        view.hold = StepHold::Ready;
+        return view;
     }
-    const std::int16_t adj = adjust_snr_qdb(median_qdb(), here.steps[step_].bw_hz, here.steps[next].bw_hz);
-    const std::int16_t need = static_cast<std::int16_t>(floor_qdb(here.steps[next].sf) + kOfferMarginQdb + kStepUpExtraQdb);
-    return adj >= need;
+    const bool doubled = step_up_wait_ms_ > step_up_base_ms_;
+    if (fast_off_ && doubled && !slow_due) {
+        const std::uint32_t hours = step_up_wait_ms_ / (60u * 60u * 1000u);
+        if (hours >= 1u) {
+            view.hold = StepHold::Backoff;
+            view.backoff_h = hours;
+            return view;
+        }
+    }
+    if (fast_open && fast_due && fast_snr && fast_heard && !fast_loss && (heard_fast + lost_fast) > 0) {
+        view.hold = StepHold::Loss;
+        view.loss_pct = loss_pct_of(heard_fast, lost_fast);
+        return view;
+    }
+    const bool fast_could = fast_open && (!have_snr || fast_snr);
+    if (fast_could && !fast_due) {
+        view.hold = StepHold::Wait;
+        view.wait_left_ms = fast_wait - elapsed;
+        return view;
+    }
+    if (!slow_due) {
+        view.hold = StepHold::Wait;
+        view.wait_left_ms = step_up_wait_ms_ - elapsed;
+        return view;
+    }
+    if (!slow_loss) {
+        view.hold = StepHold::Loss;
+        view.loss_pct = loss_pct_of(heard_slow, lost_slow);
+        return view;
+    }
+    view.hold = StepHold::Snr;
+    view.snr_qdb = have_snr ? adj : static_cast<std::int16_t>(-128);
+    view.need_qdb = slow_need;
+    return view;
+}
+
+bool RxLink::step_up_ready(std::uint32_t now_ms)
+{
+    return step_up_view(now_ms).hold == StepHold::Ready;
+}
+
+void RxLink::step_up_text(char* out, std::size_t cap, std::uint32_t now_ms)
+{
+    if (out == nullptr || cap == 0) {
+        return;
+    }
+    const StepUpView view = step_up_view(now_ms);
+    switch (view.hold) {
+    case StepHold::Locked:
+        std::snprintf(out, cap, "locked");
+        break;
+    case StepHold::Busy:
+        std::snprintf(out, cap, "busy");
+        break;
+    case StepHold::Top:
+        std::snprintf(out, cap, "top step");
+        break;
+    case StepHold::Cap:
+        std::snprintf(out, cap, "cap");
+        break;
+    case StepHold::Wait: {
+        const std::uint32_t mins = (view.wait_left_ms + 59999u) / 60000u;
+        std::snprintf(out, cap, "wait %u left", static_cast<unsigned>(mins));
+        break;
+    }
+    case StepHold::Loss:
+        std::snprintf(out, cap, "loss %u", static_cast<unsigned>(view.loss_pct));
+        break;
+    case StepHold::Snr: {
+        char got[16];
+        char need[16];
+        fmt_qdb(got, sizeof got, view.snr_qdb);
+        fmt_qdb(need, sizeof need, view.need_qdb);
+        std::snprintf(out, cap, "snr %s need %s", got, need);
+        break;
+    }
+    case StepHold::Backoff:
+        std::snprintf(out, cap, "backoff %u", static_cast<unsigned>(view.backoff_h));
+        break;
+    case StepHold::Ready:
+        std::snprintf(out, cap, "ready");
+        break;
+    }
+}
+
+const char* RxLink::offer_tag() const
+{
+    if (!step_up_attempt_) {
+        return "";
+    }
+    return step_up_fast_ ? " up fast" : " up";
 }
 
 void RxLink::queue_down()
 {
+    arm_fast_block_ = true;
     cmd_.on = true;
     cmd_.user = false;
     cmd_.mode = LinkMode::Auto;
@@ -865,6 +1099,7 @@ AirAction RxLink::start_offer(std::uint32_t now_ms, std::uint8_t step, bool step
         defer_offer_ = true;
         defer_step_ = step;
         defer_step_up_ = step_up;
+        defer_fast_ = offer_fast_;
         defer_at_ = now_ms + action.wait_ms;
         return action;
     }
@@ -873,6 +1108,7 @@ AirAction RxLink::start_offer(std::uint32_t now_ms, std::uint8_t step, bool step
     have_back_ = true;
     offer_attempt_ = true;
     step_up_attempt_ = step_up;
+    step_up_fast_ = step_up && offer_fast_;
     offered_step_ = step;
     defer_offer_ = false;
     preserve_step_up_ = true;
@@ -968,6 +1204,9 @@ AirAction RxLink::poll(std::uint32_t now_ms)
         if (now_ms < defer_at_) {
             return {};
         }
+        if (defer_step_up_) {
+            offer_fast_ = defer_fast_;
+        }
         return start_offer(now_ms, defer_step_, defer_step_up_);
     }
     // One command is attempted for the revert window of its target. After that
@@ -995,6 +1234,7 @@ AirAction RxLink::poll(std::uint32_t now_ms)
         }
     }
     if (phase_ == Phase::Run && step_ > 0 && !duty_gagged_ && silence_due(now_ms)) {
+        arm_fast_block_ = true;
         if (silence_strikes_ == 0) {
             silence_strikes_ = 1;
             const std::uint8_t slower = static_cast<std::uint8_t>(step_ - 1u);
@@ -1006,7 +1246,9 @@ AirAction RxLink::poll(std::uint32_t now_ms)
         }
         return {};
     }
-    if (step_up_ready(now_ms)) {
+    const StepUpView decision = step_up_view(now_ms);
+    if (decision.hold == StepHold::Ready) {
+        offer_fast_ = decision.fast;
         return start_offer(now_ms, static_cast<std::uint8_t>(step_ + 1u), true);
     }
     return {};
@@ -1032,7 +1274,7 @@ AirAction RxLink::on_uplink(std::uint32_t now_ms, const Heard& frame)
     if (probe && probing) {
         note_probe(frame.counter);
     }
-    note_counter(frame.counter);
+    note_counter(frame.counter, now_ms);
     if (snr_n_ < 0xFFFFFFFFu) {
         int q = frame.snr_qdb;
         if (q < -128) {
