@@ -592,7 +592,7 @@ void test_link_step_up()
     w.run_until(at + 130u * 60u * 1000u);
     TEST_ASSERT_TRUE(w.offers.size() >= 1);
     const std::uint32_t first = w.offers.back().ms;
-    TEST_ASSERT_EQUAL_UINT32(7200910u, first - at);
+    TEST_ASSERT_EQUAL_UINT32(7201095u, first - at);
     TEST_ASSERT_EQUAL_UINT8(5, w.offers.back().step);
     TEST_ASSERT_EQUAL_UINT8(4, w.tx.step());
     TEST_ASSERT_EQUAL_UINT8(4, w.rx.step());
@@ -603,7 +603,7 @@ void test_link_step_up()
     w.run_until(first + 4u * 60u * 60u * 1000u + 10u * 60u * 1000u);
     TEST_ASSERT_TRUE(w.offers.size() > n1);
     const std::uint32_t second = w.offers.back().ms;
-    TEST_ASSERT_EQUAL_UINT32(14460400u, second - first);
+    TEST_ASSERT_EQUAL_UINT32(14461600u, second - first);
     TEST_ASSERT_EQUAL_UINT8(5, w.offers.back().step);
 
     const std::uint32_t n2 = static_cast<std::uint32_t>(w.offers.size());
@@ -612,7 +612,7 @@ void test_link_step_up()
     w.run_until(second + 8u * 60u * 60u * 1000u + 10u * 60u * 1000u);
     TEST_ASSERT_TRUE(w.offers.size() > n2);
     const std::uint32_t third = w.offers.back().ms;
-    TEST_ASSERT_EQUAL_UINT32(28861400u, third - second);
+    TEST_ASSERT_EQUAL_UINT32(28860200u, third - second);
     TEST_ASSERT_EQUAL_UINT8(5, w.offers.back().step);
     w.run_until(third + 120000u);
     TEST_ASSERT_EQUAL_UINT8(4, w.tx.step());
@@ -624,7 +624,7 @@ void test_link_step_up()
     w.watch_ms = 0xFFFFFFFFu;
     const std::uint32_t down_from = w.now;
     w.run_until(down_from + 300000u);
-    TEST_ASSERT_EQUAL_UINT32(79096u, w.watch_ms - down_from);
+    TEST_ASSERT_EQUAL_UINT32(78311u, w.watch_ms - down_from);
     TEST_ASSERT_TRUE(both_at(w, 3, p1lora::ProfileId::A, p1lora::LinkView::Run));
     w.loss_a[4] = 0;
     w.set_snr(48);
@@ -635,7 +635,7 @@ void test_link_step_up()
     w.watch_step = 4;
     w.watch_ms = 0xFFFFFFFFu;
     w.run_until(dropped + 130u * 60u * 1000u);
-    TEST_ASSERT_EQUAL_UINT32(7213860u, w.watch_ms - dropped);
+    TEST_ASSERT_EQUAL_UINT32(7215089u, w.watch_ms - dropped);
     TEST_ASSERT_TRUE(both_at(w, 4, p1lora::ProfileId::A, p1lora::LinkView::Run));
     finish(w, "step-up");
 }
@@ -1085,6 +1085,15 @@ void hear_frames(p1lora::RxLink& rx, std::uint32_t at, std::uint8_t& counter, st
     }
 }
 
+p1lora::AirAction uplink_at(p1lora::RxLink& rx, std::uint32_t at, std::uint8_t counter, std::int16_t snr)
+{
+    p1lora::Heard frame{};
+    frame.kind = p1lora::AirKind::Reading;
+    frame.counter = counter;
+    frame.snr_qdb = snr;
+    return rx.on_uplink(at, frame);
+}
+
 void test_link_fast_step()
 {
     p1lora::Duty duty(360000u);
@@ -1102,7 +1111,7 @@ void test_link_fast_step()
     TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(early.kind));
     rx.step_up_text(why, sizeof why, 900000u);
     TEST_ASSERT_EQUAL_STRING("ready", why);
-    p1lora::AirAction offer = rx.poll(900000u);
+    p1lora::AirAction offer = uplink_at(rx, 900000u, counter, 5);
     TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(offer.kind));
     TEST_ASSERT_EQUAL_UINT8(1, offer.step);
     TEST_ASSERT_EQUAL_STRING(" up fast", rx.offer_tag());
@@ -1121,7 +1130,7 @@ void test_link_fast_step()
     TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(soon.kind));
     counter = 0;
     hear_frames(rx, back + 4u * 60u * 60u * 1000u - 600000u, counter, 5, 25, 0);
-    p1lora::AirAction again = rx.poll(back + 4u * 60u * 60u * 1000u);
+    p1lora::AirAction again = uplink_at(rx, back + 4u * 60u * 60u * 1000u, counter, 5);
     TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(again.kind));
     TEST_ASSERT_EQUAL_UINT8(1, again.step);
     TEST_ASSERT_EQUAL_STRING(" up", rx.offer_tag());
@@ -1142,13 +1151,13 @@ void test_link_fast_chain()
     TEST_ASSERT_TRUE(w.offers.size() >= 1);
     const std::uint32_t sf11 = w.offers[0].ms;
     TEST_ASSERT_EQUAL_UINT8(1, w.offers[0].step);
-    TEST_ASSERT_EQUAL_UINT32(913900u, sf11);
+    TEST_ASSERT_EQUAL_UINT32(916366u, sf11);
     if (w.watch_ms == 0xFFFFFFFFu) {
         w.run_until(sf11 + 180000u);
     }
     TEST_ASSERT_TRUE(both_at(w, 1, p1lora::ProfileId::A, p1lora::LinkView::Run));
     const std::uint32_t on11 = w.watch_ms;
-    TEST_ASSERT_EQUAL_UINT32(944218u, on11);
+    TEST_ASSERT_EQUAL_UINT32(946684u, on11);
 
     const std::uint32_t n11 = static_cast<std::uint32_t>(w.offers.size());
     w.watch_step = 2;
@@ -1159,14 +1168,14 @@ void test_link_fast_chain()
     TEST_ASSERT_TRUE(w.offers.size() > n11);
     const std::uint32_t sf10 = w.offers[n11].ms;
     TEST_ASSERT_EQUAL_UINT8(2, w.offers[n11].step);
-    TEST_ASSERT_EQUAL_UINT32(1846803u, sf10);
-    TEST_ASSERT_EQUAL_UINT32(902585u, sf10 - on11);
+    TEST_ASSERT_EQUAL_UINT32(1850584u, sf10);
+    TEST_ASSERT_EQUAL_UINT32(903900u, sf10 - on11);
     if (w.watch_ms == 0xFFFFFFFFu) {
         w.run_until(sf10 + 180000u);
     }
     TEST_ASSERT_TRUE(both_at(w, 2, p1lora::ProfileId::A, p1lora::LinkView::Run));
     const std::uint32_t on10 = w.watch_ms;
-    TEST_ASSERT_EQUAL_UINT32(1885981u, on10);
+    TEST_ASSERT_EQUAL_UINT32(1889762u, on10);
 
     const std::uint32_t n10 = static_cast<std::uint32_t>(w.offers.size());
     w.run_until(on10 + 110u * 60u * 1000u);
@@ -1177,8 +1186,8 @@ void test_link_fast_chain()
     TEST_ASSERT_TRUE(w.offers.size() > n10);
     const std::uint32_t sf9 = w.offers[n10].ms;
     TEST_ASSERT_EQUAL_UINT8(3, w.offers[n10].step);
-    TEST_ASSERT_EQUAL_UINT32(9090800u, sf9);
-    TEST_ASSERT_EQUAL_UINT32(7204819u, sf9 - on10);
+    TEST_ASSERT_EQUAL_UINT32(9091417u, sf9);
+    TEST_ASSERT_EQUAL_UINT32(7201655u, sf9 - on10);
     if (w.watch_ms == 0xFFFFFFFFu) {
         w.run_until(sf9 + 180000u);
     }
@@ -1252,7 +1261,7 @@ void test_link_step_up_reason()
         TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(held.kind));
         rx.step_up_text(why, sizeof why, 900000u);
         TEST_ASSERT_EQUAL_STRING("wait 105 left", why);
-        p1lora::AirAction offer = rx.poll(7200000u);
+        p1lora::AirAction offer = uplink_at(rx, 7200000u, counter, -11);
         TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(offer.kind));
         TEST_ASSERT_EQUAL_STRING(" up", rx.offer_tag());
     }
@@ -1272,15 +1281,15 @@ void test_link_step_up_reason()
         p1lora::Duty duty_ok(360000u);
         p1lora::RxLink ok(stored_at(0), duty_ok, true);
         std::uint8_t counter = 0;
-        hear_frames(ok, 3600000u, counter, 5, 92, 8);
-        p1lora::AirAction offer = ok.poll(7200000u);
+        hear_frames(ok, 6600000u, counter, -11, 92, 8);
+        p1lora::AirAction offer = uplink_at(ok, 7200000u, counter, -11);
         TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(offer.kind));
         TEST_ASSERT_EQUAL_STRING(" up", ok.offer_tag());
 
         p1lora::Duty duty_bad(360000u);
         p1lora::RxLink bad(stored_at(0), duty_bad, true);
         counter = 0;
-        hear_frames(bad, 3600000u, counter, 5, 88, 12);
+        hear_frames(bad, 6600000u, counter, -11, 88, 12);
         bad.step_up_text(why, sizeof why, 7200000u);
         TEST_ASSERT_EQUAL_STRING("loss 12", why);
         p1lora::AirAction none = bad.poll(7200000u);
@@ -1289,12 +1298,12 @@ void test_link_step_up_reason()
         p1lora::Duty duty_old(360000u);
         p1lora::RxLink faded(stored_at(0), duty_old, true);
         counter = 0;
-        hear_frames(faded, 600000u, counter, 5, 20, 20);
-        p1lora::AirAction blocked = faded.poll(900000u);
-        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(blocked.kind));
-        counter = 0;
-        hear_frames(faded, 10800000u, counter, 5, 25, 0);
-        p1lora::AirAction later = faded.poll(10800000u);
+        hear_frames(faded, 1000u, counter, -11, 20, 20);
+        p1lora::AirAction blocked = uplink_at(faded, 900000u, counter, -11);
+        TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Ack), static_cast<int>(blocked.kind));
+        counter = static_cast<std::uint8_t>(counter + 1u);
+        hear_frames(faded, 6600000u, counter, -11, 25, 0);
+        p1lora::AirAction later = uplink_at(faded, 7200000u, counter, -11);
         TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(later.kind));
     }
     {
@@ -1312,7 +1321,7 @@ void test_link_step_up_reason()
         p1lora::RxLink clean(stored_at(0), duty_clean, true);
         counter = 0;
         hear_frames(clean, 600000u, counter, 5, 23, 2);
-        p1lora::AirAction offer = clean.poll(900000u);
+        p1lora::AirAction offer = uplink_at(clean, 900000u, counter, 5);
         TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(offer.kind));
         TEST_ASSERT_EQUAL_STRING(" up fast", clean.offer_tag());
 
@@ -1334,7 +1343,7 @@ void test_link_step_up_reason()
         hear_frames(rx, 240000u, counter, 5, 25, 0);
         p1lora::AirAction early = rx.poll(299999u);
         TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(early.kind));
-        p1lora::AirAction offer = rx.poll(300000u);
+        p1lora::AirAction offer = uplink_at(rx, 300000u, counter, 5);
         TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(offer.kind));
         TEST_ASSERT_EQUAL_STRING(" up fast", rx.offer_tag());
     }
@@ -1364,7 +1373,7 @@ void test_link_step_up_reason()
         TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::None), static_cast<int>(fast.kind));
         TEST_ASSERT_EQUAL_UINT8(1, rx.step());
         hear_frames(rx, 2000u + 7170000u, counter, 48, 25, 0);
-        p1lora::AirAction slow = rx.poll(2000u + 7200000u);
+        p1lora::AirAction slow = uplink_at(rx, 2000u + 7200000u, counter, 48);
         TEST_ASSERT_EQUAL(static_cast<int>(p1lora::AirKind::Offer), static_cast<int>(slow.kind));
         TEST_ASSERT_EQUAL_UINT8(2, slow.step);
         TEST_ASSERT_EQUAL_STRING(" up", rx.offer_tag());

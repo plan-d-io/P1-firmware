@@ -1200,15 +1200,6 @@ AirAction RxLink::poll(std::uint32_t now_ms)
         revert(now_ms);
         return {};
     }
-    if (defer_offer_) {
-        if (now_ms < defer_at_) {
-            return {};
-        }
-        if (defer_step_up_) {
-            offer_fast_ = defer_fast_;
-        }
-        return start_offer(now_ms, defer_step_, defer_step_up_);
-    }
     // One command is attempted for the revert window of its target. After that
     // the receiver stops repeating it, so a dead target cannot be retried forever.
     if (cmd_.on && cmd_timed_ && now_ms >= cmd_until_ && phase_ != Phase::Switching) {
@@ -1246,12 +1237,26 @@ AirAction RxLink::poll(std::uint32_t now_ms)
         }
         return {};
     }
-    const StepUpView decision = step_up_view(now_ms);
-    if (decision.hold == StepHold::Ready) {
-        offer_fast_ = decision.fast;
-        return start_offer(now_ms, static_cast<std::uint8_t>(step_ + 1u), true);
-    }
     return {};
+}
+
+AirAction RxLink::take_pending_offer(std::uint32_t now_ms)
+{
+    if (defer_offer_) {
+        if (now_ms < defer_at_) {
+            return {};
+        }
+        if (defer_step_up_) {
+            offer_fast_ = defer_fast_;
+        }
+        return start_offer(now_ms, defer_step_, defer_step_up_);
+    }
+    const StepUpView decision = step_up_view(now_ms);
+    if (decision.hold != StepHold::Ready) {
+        return {};
+    }
+    offer_fast_ = decision.fast;
+    return start_offer(now_ms, static_cast<std::uint8_t>(step_ + 1u), true);
 }
 
 AirAction RxLink::on_uplink(std::uint32_t now_ms, const Heard& frame)
@@ -1384,6 +1389,14 @@ AirAction RxLink::on_uplink(std::uint32_t now_ms, const Heard& frame)
     }
     if (phase_ == Phase::Run && mode_ == LinkMode::Auto && step_ > 0 && !cmd_.on && loss_over_limit()) {
         queue_down();
+    }
+    // The transmitter listens only just after this frame. An offer from poll()
+    // leaves while it is asleep, and the receiver has already left the step.
+    if (!cmd_.on) {
+        AirAction offer = take_pending_offer(now_ms);
+        if (offer.kind != AirKind::None) {
+            return offer;
+        }
     }
     const bool with = cmd_.on;
     if (with && !cmd_timed_) {

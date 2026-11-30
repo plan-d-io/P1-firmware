@@ -227,7 +227,8 @@ class RxLink {
 public:
     RxLink(const LinkSettings& stored, Duty& duty, bool three_phase);
 
-    // May return an offer when a step-up or a deferred offer is due.
+    // Revert, silence, and the reboot shortcut. A step-up offer is not sent
+    // from here: the transmitter only listens in the moment after its own frame.
     AirAction poll(std::uint32_t now_ms);
     AirAction on_uplink(std::uint32_t now_ms, const Heard& frame);
     // Queues a command for the next ACK. False when the values are not valid
@@ -303,6 +304,8 @@ private:
     bool step_up_ready(std::uint32_t now_ms);
     std::int16_t median_qdb() const;
     void queue_down();
+    // The offer that should ride the next uplink, or an empty action.
+    AirAction take_pending_offer(std::uint32_t now_ms);
     AirAction start_offer(std::uint32_t now_ms, std::uint8_t step, bool step_up);
     bool silence_due(std::uint32_t now_ms) const;
 
