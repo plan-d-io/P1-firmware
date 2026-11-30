@@ -1079,6 +1079,9 @@ static void publish_one_diag(const char* name, const char* friendly, const char*
     g_mqtt.publish(topic, payload, true);
 }
 
+// Room for a product's own diagnostics. The dongle publishes none of these.
+constexpr std::size_t kProductDiagCap = 16;
+
 static void publish_diagnostics()
 {
     char num[24];
@@ -1121,9 +1124,9 @@ static void publish_diagnostics()
     if (g_product->diagnostics == nullptr) {
         return;
     }
-    p1app::Product::DiagPoint points[12]{};
-    const std::size_t nd = g_product->diagnostics(points, 12);
-    for (std::size_t i = 0; i < nd && i < 12; ++i) {
+    p1app::Product::DiagPoint points[kProductDiagCap]{};
+    const std::size_t nd = g_product->diagnostics(points, kProductDiagCap);
+    for (std::size_t i = 0; i < nd && i < kProductDiagCap; ++i) {
         publish_one_diag(points[i].id, points[i].name, points[i].value_json, points[i].unit);
     }
 }
@@ -1300,11 +1303,11 @@ static bool publish_ha_debug()
     fill_ha_config_url(config_url, sizeof(config_url));
     bool ok = false;
     if (p1pub::device_discovery_topic(g_device_id, topic, sizeof(topic)) > 0) {
-        p1pub::DiagSpec extra[12]{};
-        p1app::Product::DiagPoint points[12]{};
+        p1pub::DiagSpec extra[kProductDiagCap]{};
+        p1app::Product::DiagPoint points[kProductDiagCap]{};
         const std::size_t nd =
-            g_product->diagnostics != nullptr ? g_product->diagnostics(points, 12) : 0;
-        for (std::size_t i = 0; i < nd && i < 12; ++i) {
+            g_product->diagnostics != nullptr ? g_product->diagnostics(points, kProductDiagCap) : 0;
+        for (std::size_t i = 0; i < nd && i < kProductDiagCap; ++i) {
             extra[i].id = points[i].id;
             extra[i].name = points[i].name;
             extra[i].unit = points[i].unit;
